@@ -23,29 +23,40 @@ def report(done, total, last_id, status, done_ids):
     try:
         requests.post(
             WEBHOOK,
-            json={"done": done, "total": total, "last_id": last_id,
-                  "status": status, "done_ids": done_ids},
-            headers={"X-Job-Token": JOB_TOKEN}, timeout=20
+            json={
+                "done": done,
+                "total": total,
+                "last_id": last_id,
+                "status": status,
+                "done_ids": done_ids,
+            },
+            headers={"X-Job-Token": JOB_TOKEN},
+            timeout=20,
         )
     except Exception as e:
         print("Webhook fail:", e)
 
 async def get_channel_entity(client, channel_id_str):
-    # सही तरीका: डायलॉग लिस्ट से ढूंढें ताकि access_hash मिल जाए
     target_id = abs(int(channel_id_str))
     async for dialog in client.iter_dialogs():
         if dialog.entity.id == target_id:
             return dialog.entity
-    # अगर ऊपर से न मिले, तो सीधा PeerChannel से कोशिश करें
     try:
         return await client.get_entity(PeerChannel(target_id))
     except Exception:
         return await client.get_entity(int(channel_id_str))
 
 async def main():
-    client = TelegramClient(StringSession(SESSION), API_ID, API_HASH,
-                            connection_retries=10, retry_delay=2, auto_reconnect=True)
+    client = TelegramClient(
+        StringSession(SESSION),
+        API_ID,
+        API_HASH,
+        connection_retries=10,
+        retry_delay=2,
+        auto_reconnect=True,
+    )
     await client.connect()
+
     if not await client.is_user_authorized():
         report(0, END - START, None, "failed_auth", [])
         return
@@ -76,7 +87,6 @@ async def main():
 
         tmp = f"/tmp/{mid}.mp4"
         try:
-            # 1. डाउनलोड से ठीक पहले मैसेज फ्रेश लाएं
             msg = await client.get_messages(source, ids=mid)
             if not msg or not msg.media:
                 failed += 1
@@ -84,20 +94,19 @@ async def main():
                 report(done, total, mid, "running", done_ids)
                 continue
 
-            # 2. डाउनलोड
-            path = await client.download_media(msg, file=tmp, part_size_kb=1024)
+            # ✅ FIX: part_size_kb HATAYA GAYA HAI. download_media sirf (msg, file) leta hai.
+            path = await client.download_media(msg, file=tmp)
             if not path:
                 failed += 1
                 print(f"[{idx}] Download returned None for {mid}")
                 continue
 
-            # 3. अपलोड
+            # send_file mein part_size_kb optional hai, lekin workers ke saath use nahi karte.
             await client.send_file(
-                target, path,
+                target,
+                path,
                 caption=msg.text or f"Class {mid}",
                 supports_streaming=True,
-                workers=4,
-                part_size_kb=1024
             )
             done += 1
             done_ids.append(mid)
@@ -113,9 +122,11 @@ async def main():
             print(f"FloodWait {e.seconds}s on {mid}")
             report(done, total, mid, "flood", done_ids)
             await asyncio.sleep(e.seconds + 5)
+
         except errors.FileReferenceExpiredError:
             print(f"File ref expired on {mid}, refetching...")
             failed += 1
+
         except Exception as e:
             failed += 1
             print(f"Error on {mid}: {type(e).__name__}: {e}")
